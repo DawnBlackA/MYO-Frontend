@@ -20,33 +20,44 @@ import {
   RadioGroup,
   Radio,
   Chip,
-  User,
   Pagination,
   Divider,
-  Tooltip,
-  useButton,
   Popover,
   PopoverTrigger,
   PopoverContent,
+  Avatar,
+  Spinner,
 } from "@heroui/react";
 import { SearchIcon } from "@heroui/shared-icons";
-import React, { useMemo, useRef, useCallback, useState } from "react";
+import React, { useMemo, useCallback, useState } from "react";
 import { Icon } from "@iconify/react";
 import { cn } from "@heroui/react";
 import { useRouter } from "next/navigation";
 
 import { useMemoizedCallback } from "./use-memoized-callback";
 
-import { columns, INITIAL_VISIBLE_COLUMNS, users } from "./data";
-
-import { EyeFilledIcon } from "./eye";
-import { EditLinearIcon } from "./edit";
-import { DeleteFilledIcon } from "./delete";
+import { columns, INITIAL_VISIBLE_COLUMNS, users as mockUsers } from "./data";
 import { ArrowDownIcon } from "./arrow-down";
 import { ArrowUpIcon } from "./arrow-up";
 
+import { useBeefyVaultMetrics } from "@/lib/beefy/hooks";
+import { formatApyPercent, formatCurrency } from "@/lib/beefy/transformers";
+import {
+  deriveSafetyRating,
+  getChainLabel,
+  getChainLogoUrl,
+  getProtocolLabel,
+  safeLowerCase,
+} from "@/lib/beefy/formatters";
+
 export default function Markets() {
   const router = useRouter();
+  const {
+    data: vaultMetrics,
+    isLoading,
+    error,
+  } = useBeefyVaultMetrics();
+
   const [filterValue, setFilterValue] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<Selection>(new Set([]));
   const [visibleColumns, setVisibleColumns] = useState<Selection>(
@@ -59,9 +70,40 @@ export default function Markets() {
     direction: "ascending",
   });
 
-  const [chainFilter, setChainFilter] = React.useState("all");
-  const [safetyFilter, setSafetyFilter] = React.useState("all");
-  const [protocolFilter, setProtocolFilter] = React.useState("all");
+  const [chainFilter, setChainFilter] = useState("all");
+  const [safetyFilter, setSafetyFilter] = useState("all");
+  const [protocolFilter, setProtocolFilter] = useState("all");
+
+  const marketData = useMemo((): Users[] => {
+    if (!vaultMetrics || vaultMetrics.length === 0) {
+      return [];
+    }
+
+    return vaultMetrics.map((vault) => {
+      const chainLabel = getChainLabel(vault.chain);
+      const safety = deriveSafetyRating(
+        Array.isArray(vault.risks) ? (vault.risks as string[]) : undefined,
+      );
+
+      return {
+        id: vault.id,
+        pool: {
+          name: vault.name,
+          protocol: getProtocolLabel(vault.platformId),
+          chain: chainLabel,
+          logo: getChainLogoUrl(vault.chain),
+        },
+        wallet: null,
+        deposited: vault.tvlUsd ?? null,
+        currentAPY: vault.totalApy ?? null,
+        daily: vault.dailyYieldUsd ?? null,
+        tvl: vault.tvlUsd ?? null,
+        safety,
+      };
+    });
+  }, [vaultMetrics]);
+
+  const dataSource = marketData.length > 0 ? marketData : mockUsers;
 
   const headerColumns = useMemo(() => {
     if (visibleColumns === "all") return columns;
@@ -86,17 +128,21 @@ export default function Markets() {
       let allSafety = safetyFilter === "all";
       let allProtocol = protocolFilter === "all";
 
+      const chainValue = safeLowerCase(col.pool.chain);
+      const safetyValue = safeLowerCase(col.safety ?? "Unknown");
+      const protocolValue = safeLowerCase(col.pool.protocol);
+
       return (
-        (allChain || chainFilter === col.pool.chain.toLowerCase()) &&
-        (allSafety || safetyFilter === col.safety.toLowerCase()) &&
-        (allProtocol || protocolFilter === col.pool.protocol.toLowerCase())
+        (allChain || chainFilter === chainValue) &&
+        (allSafety || safetyFilter === safetyValue) &&
+        (allProtocol || protocolFilter === protocolValue)
       );
     },
     [chainFilter, safetyFilter, protocolFilter],
   );
 
   const filteredItems = useMemo(() => {
-    let filteredUsers = [...users];
+    let filteredUsers = [...dataSource];
 
     if (filterValue) {
       filteredUsers = filteredUsers.filter(
@@ -109,7 +155,7 @@ export default function Markets() {
     filteredUsers = filteredUsers.filter(itemFilter);
 
     return filteredUsers;
-  }, [filterValue, itemFilter]);
+  }, [dataSource, filterValue, itemFilter]);
 
   const pages = Math.ceil(filteredItems.length / rowsPerPage) || 1;
 
@@ -122,17 +168,40 @@ export default function Markets() {
 
   const sortedItems = useMemo(() => {
     return [...items].sort((a: Users, b: Users) => {
-      const col = sortDescriptor.column as keyof Users;
+      const col = sortDescriptor.column as ColumnsKey;
 
-      let first: any = a[col];
-      let second: any = b[col];
+      let firstValue: string | number =
+        typeof a[col] === "number" ? (a[col] as number) : 0;
+      let secondValue: string | number =
+        typeof b[col] === "number" ? (b[col] as number) : 0;
 
-      if (col === "pool") {
-        first = a.pool.name;
-        second = b.pool.name;
+      switch (col) {
+        case "pool": {
+          firstValue = a.pool.name;
+          secondValue = b.pool.name;
+          break;
+        }
+        case "safety": {
+          firstValue = a.safety ?? "Unknown";
+          secondValue = b.safety ?? "Unknown";
+          break;
+        }
+        default: {
+          const aValue = a[col];
+          const bValue = b[col];
+          firstValue =
+            typeof aValue === "number" && !Number.isNaN(aValue)
+              ? aValue
+              : Number.NEGATIVE_INFINITY;
+          secondValue =
+            typeof bValue === "number" && !Number.isNaN(bValue)
+              ? bValue
+              : Number.NEGATIVE_INFINITY;
+        }
       }
 
-      const cmp = first < second ? -1 : first > second ? 1 : 0;
+      const cmp =
+        firstValue < secondValue ? -1 : firstValue > secondValue ? 1 : 0;
 
       return sortDescriptor.direction === "descending" ? -cmp : cmp;
     });
@@ -165,12 +234,6 @@ export default function Markets() {
     });
   });
 
-  const eyesRef = useRef<HTMLButtonElement | null>(null);
-  const editRef = useRef<HTMLButtonElement | null>(null);
-  const deleteRef = useRef<HTMLButtonElement | null>(null);
-  const { getButtonProps: getEyesProps } = useButton({ ref: eyesRef });
-  const { getButtonProps: getEditProps } = useButton({ ref: editRef });
-  const { getButtonProps: getDeleteProps } = useButton({ ref: deleteRef });
   const getPoolInfoProps = useMemoizedCallback(() => ({
     onClick: handlePoolClick,
   }));
@@ -179,16 +242,16 @@ export default function Markets() {
     (user: Users, columnKey: React.Key) => {
       const userKey = columnKey as ColumnsKey;
 
-      const cellValue = user[userKey as unknown as keyof Users];
+      const cellValue = user[userKey as keyof Users];
 
       switch (userKey) {
         case "pool":
           return (
             <div className="flex items-center gap-2">
-              <img
+              <Avatar
+                className="h-8 w-8 text-tiny"
+                name={user.pool.protocol?.slice(0, 2).toUpperCase()}
                 src={user.pool.logo}
-                alt={user.pool.protocol}
-                className="h-8 w-8 rounded-full"
               />
               <div>
                 <p className="text-sm font-semibold text-default-foreground">
@@ -203,61 +266,64 @@ export default function Markets() {
         case "wallet":
           return (
             <div className="text-sm text-default-foreground">
-              {user.wallet.toLocaleString("en-US")}
+              {typeof user.wallet === "number"
+                ? user.wallet.toLocaleString("en-US")
+                : "--"}
             </div>
           );
         case "deposited":
           return (
             <div className="text-sm text-default-foreground">
-              $
-              {user.deposited.toLocaleString("en-US", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {formatCurrency(user.deposited ?? undefined) ?? "--"}
             </div>
           );
-        case "currentAPY":
+        case "currentAPY": {
+          const apyText = formatApyPercent(user.currentAPY ?? undefined);
           return (
             <div className="flex items-center gap-1">
               <span className="text-sm font-semibold text-success">
-                {user.currentAPY.toFixed(2)}%
+                {apyText ? `${apyText}%` : "--"}
               </span>
             </div>
           );
+        }
         case "daily":
           return (
             <div className="text-sm text-default-foreground">
-              $
-              {user.daily.toLocaleString("en-US", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {formatCurrency(user.daily ?? undefined) ?? "--"}
             </div>
           );
         case "tvl":
           return (
             <div className="text-sm text-default-foreground">
-              ${(user.tvl / 1000000).toFixed(2)}M
+              {formatCurrency(user.tvl ?? undefined) ?? "--"}
             </div>
           );
         case "safety":
-          const safetyColors: Record<SafetyRating, string> = {
-            High: "text-success",
-            Medium: "text-warning",
-            Low: "text-danger",
-            Unknown: "text-default-400",
-          };
-          return (
-            <Chip
-              className={cn("capitalize", safetyColors[user.safety])}
-              size="sm"
-              variant="flat"
-            >
-              {user.safety}
-            </Chip>
-          );
+          {
+            const safetyColors: Record<SafetyRating, string> = {
+              High: "text-success",
+              Medium: "text-warning",
+              Low: "text-danger",
+              Unknown: "text-default-400",
+            };
+            const safety = (user.safety ?? "Unknown") as SafetyRating;
+            return (
+              <Chip
+                className={cn("capitalize", safetyColors[safety])}
+                size="sm"
+                variant="flat"
+              >
+                {safety}
+              </Chip>
+            );
+          }
         default:
-          return String(cellValue);
+          return (
+            <span className="text-sm text-default-400">
+              {typeof cellValue === 'object' ? JSON.stringify(cellValue) : String(cellValue ?? "--")}
+            </span>
+          );
       }
     },
   );
@@ -293,14 +359,12 @@ export default function Markets() {
       const selectedId = Array.from(keys)[0] as string;
 
       // Find the selected pool
-      const selectedPool = users.find((user) => String(user.id) === selectedId);
+      const selectedPool = dataSource.find(
+        (user) => String(user.id) === selectedId,
+      );
 
       if (selectedPool) {
-        // Navigate to the pool detail page
-        // Convert pool name to URL-friendly format (lowercase, replace spaces with hyphens)
-        const poolSlug = selectedPool.pool.name
-          .toLowerCase()
-          .replace(/\s+/g, "-");
+        const poolSlug = encodeURIComponent(selectedPool.id);
         router.push(`/value/${poolSlug}`);
       }
 
@@ -521,7 +585,7 @@ export default function Markets() {
             size="sm"
             variant="flat"
           >
-            {users.length}
+            {dataSource.length}
           </Chip>
         </div>
         <Button
@@ -532,7 +596,7 @@ export default function Markets() {
         </Button>
       </div>
     );
-  }, []);
+  }, [dataSource.length]);
 
   const bottomContent = useMemo(() => {
     return (
@@ -581,6 +645,24 @@ export default function Markets() {
     onPreviousPage,
     onNextPage,
   ]);
+
+  if (error) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <p className="text-danger text-sm">
+          无法加载 Beefy 数据：{error.message}
+        </p>
+      </div>
+    );
+  }
+
+  if (isLoading && marketData.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <Spinner color="primary" label="正在加载 Beefy 数据..." />
+      </div>
+    );
+  }
 
   return (
     <div className="h-full w-full p-6">

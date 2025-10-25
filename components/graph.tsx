@@ -1,390 +1,367 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  Chip,
   Button,
   Card,
-  cn,
-  Dropdown,
-  DropdownItem,
-  DropdownMenu,
-  DropdownTrigger,
+  Chip,
+  Spacer,
+  Spinner,
   Tab,
   Tabs,
-  Spacer,
+  cn,
 } from "@heroui/react";
-import { Icon } from "@iconify/react";
 import {
   Area,
   AreaChart,
-  CartesianGrid,
   ResponsiveContainer,
   Tooltip,
   XAxis,
+  YAxis,
 } from "recharts";
 
-type ChartData = {
-  month: string;
-  value: number;
+import {
+  useBeefyApyChartQuery,
+  useBeefyPriceChartQuery,
+  useBeefyTvlChartQuery,
+} from "@/lib/beefy/dataQueries";
+import type { BeefyDataBucket, BeefyDataChart } from "@/lib/beefy/dataApiTypes";
+
+type GraphProps = {
+  vaultId: string;
+  priceOracleId?: string;
 };
 
-type Chart = {
-  key: string;
+type ChartBucketOption = {
+  key: BeefyDataBucket;
+  label: string;
+};
+
+type MetricKind = "apy" | "tvl" | "price";
+
+type MetricDefinition = {
+  key: MetricKind;
   title: string;
-  value: number;
   suffix: string;
-  type: string;
-  change: string;
-  changeType: "positive" | "negative" | "neutral";
-  chartData: ChartData[];
+  type: "percentage" | "currency";
+  chart: BeefyDataChart | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  refetch: () => void;
 };
 
-const data: Chart[] = [
-  {
-    key: "unique-visitors",
-    title: "Unique Visitors",
-    suffix: "visitors",
-    value: 147000,
-    type: "number",
-    change: "12.8%",
-    changeType: "positive",
-    chartData: [
-      { month: "Jan", value: 98000 },
-      { month: "Feb", value: 125000 },
-      { month: "Mar", value: 89000 },
-      { month: "Apr", value: 156000 },
-      { month: "May", value: 112000 },
-      { month: "Jun", value: 167000 },
-      { month: "Jul", value: 138000 },
-      { month: "Aug", value: 178000 },
-      { month: "Sep", value: 129000 },
-      { month: "Oct", value: 159000 },
-      { month: "Nov", value: 147000 },
-      { month: "Dec", value: 127000 },
-    ],
-  },
-  {
-    key: "total-visits",
-    title: "Total Visits",
-    suffix: "visits",
-    value: 623000,
-    type: "number",
-    change: "-2.1%",
-    changeType: "neutral",
-    chartData: [
-      { month: "Jan", value: 587000 },
-      { month: "Feb", value: 698000 },
-      { month: "Mar", value: 542000 },
-      { month: "Apr", value: 728000 },
-      { month: "May", value: 615000 },
-      { month: "Jun", value: 689000 },
-      { month: "Jul", value: 573000 },
-      { month: "Aug", value: 695000 },
-      { month: "Sep", value: 589000 },
-      { month: "Oct", value: 652000 },
-      { month: "Nov", value: 623000 },
-      { month: "Dec", value: 523000 },
-    ],
-  },
-  {
-    key: "total-page-views",
-    title: "Total Page Views",
-    suffix: "views",
-    value: 2312000,
-    type: "number",
-    change: "-5.7%",
-    changeType: "negative",
-    chartData: [
-      { month: "Jan", value: 2820000 },
-      { month: "Feb", value: 2380000 },
-      { month: "Mar", value: 2690000 },
-      { month: "Apr", value: 2145000 },
-      { month: "May", value: 2760000 },
-      { month: "Jun", value: 2280000 },
-      { month: "Jul", value: 2620000 },
-      { month: "Aug", value: 2145000 },
-      { month: "Sep", value: 2470000 },
-      { month: "Oct", value: 2230000 },
-      { month: "Nov", value: 2312000 },
-      { month: "Dec", value: 2230000 },
-    ],
-  },
+const BUCKET_OPTIONS: ChartBucketOption[] = [
+  { key: "1h_1w", label: "7D" },
+  { key: "1d_1M", label: "30D" },
+  { key: "1d_1Y", label: "1Y" },
+  { key: "1d_all", label: "All" },
 ];
 
-const formatValue = (value: number, type: string | undefined) => {
-  if (type === "number") {
-    if (value >= 1000000) {
-      return (value / 1000000).toFixed(1) + "M";
-    } else if (value >= 1000) {
-      return (value / 1000).toFixed(0) + "k";
+const formatPercent = (value: number) => {
+  if (Number.isNaN(value) || !Number.isFinite(value)) {
+    return "0%";
+  }
+  return `${(value * 100).toFixed(2)}%`;
+};
+
+const formatPrimaryValue = (value: number | undefined, type: "percentage" | "currency") => {
+  if (value === undefined || Number.isNaN(value)) {
+    return "--";
+  }
+
+  if (type === "percentage") {
+    return `${(value * 100).toFixed(2)}%`;
+  }
+
+  if (value >= 1_000_000_000) {
+    return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  }
+  if (value >= 1_000_000) {
+    return `$${(value / 1_000_000).toFixed(2)}M`;
+  }
+  if (value >= 1_000) {
+    return `$${(value / 1_000).toFixed(2)}k`;
+  }
+
+  return `$${value.toFixed(2)}`;
+};
+
+const computeChange = (chart: BeefyDataChart | undefined, type: "percentage" | "currency") => {
+  if (!chart || chart.length < 2) {
+    return { changeLabel: "0%", changeType: "neutral" as const };
+  }
+
+  const first = chart[0].v;
+  const last = chart[chart.length - 1].v;
+
+  if (!Number.isFinite(first) || !Number.isFinite(last) || first === 0) {
+    return { changeLabel: "0%", changeType: "neutral" as const };
+  }
+
+  const change = (last - first) / Math.abs(first);
+  const changePercent = change * 100;
+  const changeLabel = `${changePercent >= 0 ? "+" : ""}${changePercent.toFixed(2)}%`;
+
+  const changeType =
+    changePercent > 1e-6 ? "positive"
+    : changePercent < -1e-6 ? "negative"
+    : "neutral";
+
+  return { changeLabel, changeType };
+};
+
+const getColorByChange = (changeType: "positive" | "negative" | "neutral") => {
+  switch (changeType) {
+    case "positive":
+      return "success";
+    case "negative":
+      return "danger";
+    default:
+      return "default";
+  }
+};
+
+const formatTickDate = (timestamp: number) =>
+  new Date(timestamp * 1000).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+
+export default function Graph({ vaultId, priceOracleId }: GraphProps) {
+  const [bucket, setBucket] = useState<BeefyDataBucket>("1d_1M");
+  const apyChartQuery = useBeefyApyChartQuery(vaultId, bucket);
+  const tvlChartQuery = useBeefyTvlChartQuery(vaultId, bucket);
+  const priceChartQuery = useBeefyPriceChartQuery(priceOracleId ?? "", bucket, {
+    enabled: Boolean(priceOracleId),
+  });
+
+  const metrics = useMemo<MetricDefinition[]>(() => {
+    console.log("Test", apyChartQuery.data);
+    const baseMetrics: MetricDefinition[] = [
+      {
+        key: "apy",
+        title: "APY",
+        suffix: "%",
+        type: "percentage",
+        chart: apyChartQuery.data,
+        isLoading: apyChartQuery.isLoading,
+        isError: !!apyChartQuery.error,
+        refetch: () => apyChartQuery.refetch(),
+      },
+      {
+        key: "tvl",
+        title: "TVL",
+        suffix: "$",
+        type: "currency",
+        chart: tvlChartQuery.data,
+        isLoading: tvlChartQuery.isLoading,
+        isError: !!tvlChartQuery.error,
+        refetch: () => tvlChartQuery.refetch(),
+      },
+    ];
+
+    if (priceOracleId) {
+      baseMetrics.push({
+        key: "price",
+        title: "Price",
+        suffix: "$",
+        type: "currency",
+        chart: priceChartQuery.data,
+        isLoading: priceChartQuery.isLoading,
+        isError: !!priceChartQuery.error,
+        refetch: () => priceChartQuery.refetch(),
+      });
     }
 
-    return value.toLocaleString();
-  }
-  if (type === "percentage") return `${value}%`;
+    return baseMetrics;
+  }, [apyChartQuery, tvlChartQuery, priceChartQuery, priceOracleId]);
 
-  return value;
-};
+  const [activeMetric, setActiveMetric] = useState<MetricKind>("apy");
 
-const formatMonth = (month: string) => {
-  const monthNumber =
-    {
-      Jan: 0,
-      Feb: 1,
-      Mar: 2,
-      Apr: 3,
-      May: 4,
-      Jun: 5,
-      Jul: 6,
-      Aug: 7,
-      Sep: 8,
-      Oct: 9,
-      Nov: 10,
-      Dec: 11,
-    }[month] ?? 0;
+  useEffect(() => {
+    if (!metrics.find(metric => metric.key === activeMetric)) {
+      setActiveMetric(metrics[0]?.key ?? "apy");
+    }
+  }, [metrics, activeMetric]);
 
-  return new Intl.DateTimeFormat("en-US", { month: "long" }).format(
-    new Date(2024, monthNumber, 1),
-  );
-};
+  const currentMetric = metrics.find(metric => metric.key === activeMetric) ?? metrics[0];
 
-/**
- * 🚨 This example requires installing the `recharts` package:
- * `npm install recharts`
- *
- * ```tsx
- * import {Area, AreaChart, ResponsiveContainer, YAxis} from "recharts";
- * ```
- */
-export default function Graph() {
-  const [activeChart, setActiveChart] = React.useState<
-    (typeof data)[number]["key"]
-  >(data[0].key);
+  const chartData = useMemo(() => {
+    if (!currentMetric?.chart) return [];
+    return currentMetric.chart.map(point => ({
+      timestamp: point.t,
+      value: point.v,
+      label: formatTickDate(point.t),
+    }));
+  }, [currentMetric]);
 
-  const activeChartData = React.useMemo(() => {
-    const chart = data.find((d) => d.key === activeChart);
+  const currentValue =
+    currentMetric?.chart && currentMetric.chart.length
+      ? currentMetric.chart[currentMetric.chart.length - 1].v
+      : undefined;
 
-    return {
-      chartData: chart?.chartData ?? [],
-      color:
-        chart?.changeType === "positive"
-          ? "success"
-          : chart?.changeType === "negative"
-            ? "danger"
-            : "default",
-      suffix: chart?.suffix,
-      type: chart?.type,
-    };
-  }, [activeChart]);
-
-  const { chartData, color, suffix, type } = activeChartData;
+  const { changeLabel, changeType } = computeChange(currentMetric?.chart, currentMetric?.type ?? "currency");
 
   return (
-    <Card as="dl" className="dark:border-default-100 border border-transparent">
+    <Card as="dl" className="border border-transparent dark:border-default-100">
       <section className="flex flex-col flex-nowrap">
         <div className="flex flex-col justify-between gap-y-2 p-6">
           <div className="flex flex-col gap-y-2">
             <div className="flex flex-col gap-y-0">
-              <dt className="text-medium text-foreground font-medium">
-                Analytics
-              </dt>
+              <dt className="text-medium font-medium text-foreground">Analytics</dt>
             </div>
             <Spacer y={2} />
-            <Tabs size="sm">
-              <Tab key="6-months" title="6 Months" />
-              <Tab key="3-months" title="3 Months" />
-              <Tab key="30-days" title="30 Days" />
-              <Tab key="7-days" title="7 Days" />
-              <Tab key="24-hours" title="24 Hours" />
+            <Tabs
+              size="sm"
+              selectedKey={bucket}
+              onSelectionChange={key => setBucket(key as BeefyDataBucket)}
+            >
+              {BUCKET_OPTIONS.map(option => (
+                <Tab key={option.key} title={option.label} />
+              ))}
             </Tabs>
-            <div className="mt-2 flex w-full items-center">
-              <div className="-my-3 flex w-full max-w-[800px] items-center gap-x-3 overflow-x-auto py-3">
-                {data.map(({ key, change, changeType, type, value, title }) => (
-                  <button
-                    key={key}
-                    className={cn(
-                      "rounded-medium flex w-full flex-col gap-2 p-3 transition-colors",
-                      {
-                        "bg-default-100": activeChart === key,
-                      },
-                    )}
-                    onClick={() => setActiveChart(key)}
-                  >
-                    <span
-                      className={cn(
-                        "text-small text-default-500 font-medium transition-colors",
-                        {
-                          "text-primary": activeChart === key,
-                        },
-                      )}
-                    >
-                      {title}
-                    </span>
-                    <div className="flex items-center gap-x-3">
-                      <span className="text-foreground text-3xl font-bold">
-                        {formatValue(value, type)}
-                      </span>
-                      <Chip
-                        classNames={{
-                          content: "font-medium",
-                        }}
-                        color={
-                          changeType === "positive"
-                            ? "success"
-                            : changeType === "negative"
-                              ? "danger"
-                              : "default"
-                        }
-                        radius="sm"
-                        size="sm"
-                        startContent={
-                          changeType === "positive" ? (
-                            <Icon
-                              height={16}
-                              icon={"solar:arrow-right-up-linear"}
-                              width={16}
-                            />
-                          ) : changeType === "negative" ? (
-                            <Icon
-                              height={16}
-                              icon={"solar:arrow-right-down-linear"}
-                              width={16}
-                            />
-                          ) : (
-                            <Icon
-                              height={16}
-                              icon={"solar:arrow-right-linear"}
-                              width={16}
-                            />
-                          )
-                        }
-                        variant="flat"
-                      >
-                        <span>{change}</span>
-                      </Chip>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         </div>
-        <ResponsiveContainer
-          className="min-h-[300px] [&_.recharts-surface]:outline-hidden"
-          height="100%"
-          width="100%"
-        >
-          <AreaChart
-            accessibilityLayer
-            data={chartData}
-            height={300}
-            margin={{
-              left: 0,
-              right: 0,
-            }}
-            width={500}
-          >
-            <defs>
-              <linearGradient id="colorGradient" x1="0" x2="0" y1="0" y2="1">
-                <stop
-                  offset="10%"
-                  stopColor={`hsl(var(--heroui-${color}-500))`}
-                  stopOpacity={0.3}
-                />
-                <stop
-                  offset="100%"
-                  stopColor={`hsl(var(--heroui-${color}-100))`}
-                  stopOpacity={0.1}
-                />
-              </linearGradient>
-            </defs>
-            <CartesianGrid
-              horizontalCoordinatesGenerator={() => [200, 150, 100, 50]}
-              stroke="hsl(var(--heroui-default-200))"
-              strokeDasharray="3 3"
-              vertical={false}
-            />
-            <XAxis
-              axisLine={false}
-              dataKey="month"
-              style={{
-                fontSize: "var(--heroui-font-size-tiny)",
-                transform: "translateX(-40px)",
-              }}
-              tickLine={false}
-            />
-            {/* <Tooltip
-              content={({label, payload}) => (
-                <div className="rounded-medium bg-foreground text-tiny shadow-small flex h-auto min-w-[120px] items-center gap-x-2 p-2">
-                  <div className="flex w-full flex-col gap-y-0">
-                    {payload?.map((p, index) => {
-                      const name = p.name;
-                      const value = p.value;
 
-                      return (
-                        <div key={`${index}-${name}`} className="flex w-full items-center gap-x-2">
-                          <div className="text-small text-background flex w-full items-center gap-x-1">
-                            <span>{formatValue(value as number, type)}</span>
-                            <span>{suffix}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                    <span className="text-small text-foreground-400 font-medium">
-                      {formatMonth(label)} 25, 2024
-                    </span>
-                  </div>
-                </div>
-              )}
-              cursor={{
-                strokeWidth: 0,
-              }}
-            /> */}
-            <Area
-              activeDot={{
-                stroke: `hsl(var(--heroui-${color}))`,
-                strokeWidth: 2,
-                fill: "hsl(var(--heroui-background))",
-                r: 5,
-              }}
-              animationDuration={1000}
-              animationEasing="ease"
-              dataKey="value"
-              fill="url(#colorGradient)"
-              stroke={`hsl(var(--heroui-${color}))`}
-              strokeWidth={2}
-              type="monotone"
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-        <Dropdown
-          classNames={{
-            content: "min-w-[120px]",
-          }}
-          placement="bottom-end"
-        >
-          <DropdownTrigger>
+        <div className="grid gap-4 px-6 lg:grid-cols-3">
+          {metrics.map(metric => {
+            const latestValue =
+              metric.chart && metric.chart.length
+                ? metric.chart[metric.chart.length - 1].v
+                : undefined;
+            const { changeLabel: metricChangeLabel, changeType: metricChangeType } = computeChange(
+              metric.chart,
+              metric.type,
+            );
+            const isActive = metric.key === currentMetric?.key;
+
+            return (
+              <button
+                key={metric.key}
+                onClick={() => setActiveMetric(metric.key)}
+                className={cn(
+                  "rounded-xl border p-4 text-left transition-colors",
+                  isActive
+                    ? "border-primary bg-primary/10"
+                    : "border-default-100 hover:border-primary/70",
+                )}
+              >
+                <p className="text-small text-default-500">{metric.title}</p>
+                <p className="text-3xl font-semibold text-foreground">
+                  {formatPrimaryValue(latestValue, metric.type)} {metric.suffix}
+                </p>
+                <Chip
+                  size="sm"
+                  variant="flat"
+                  color={getColorByChange(metricChangeType as "positive" | "negative" | "neutral")}
+                  className="mt-2"
+                >
+                  {metricChangeLabel}
+                </Chip>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col gap-6 px-6 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col">
+              <h2 className="text-3xl font-semibold text-foreground">
+                {currentMetric?.title ?? "Metric"}
+              </h2>
+              <p className="text-sm text-default-500">
+                最新值 {formatPrimaryValue(currentValue, currentMetric?.type ?? "currency")}{" "}
+                {currentMetric?.suffix}，变化 {changeLabel}
+              </p>
+            </div>
             <Button
-              isIconOnly
-              className="absolute top-2 right-2 w-auto rounded-full"
               size="sm"
               variant="light"
+              isLoading={metrics.some(metric => metric.isLoading)}
+              onPress={() => metrics.forEach(metric => metric.refetch())}
             >
-              <Icon height={16} icon="solar:menu-dots-bold" width={16} />
+              Refresh
             </Button>
-          </DropdownTrigger>
-          <DropdownMenu
-            itemClasses={{
-              title: "text-tiny",
-            }}
-            variant="flat"
-          >
-            <DropdownItem key="view-details">View Details</DropdownItem>
-            <DropdownItem key="export-data">Export Data</DropdownItem>
-            <DropdownItem key="set-alert">Set Alert</DropdownItem>
-          </DropdownMenu>
-        </Dropdown>
+          </div>
+
+          <div className="h-[260px] w-full">
+            {currentMetric?.isError ? (
+              <div className="flex h-full items-center justify-center text-sm text-danger">
+                无法加载图表数据
+              </div>
+            ) : currentMetric?.isLoading && chartData.length === 0 ? (
+              <div className="flex h-full items-center justify-center">
+                <Spinner color="primary" label="加载图表数据..." />
+              </div>
+            ) : chartData.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-sm text-default-500">
+                暂无图表数据
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData}>
+                  <defs>
+                    <linearGradient id="chartColor" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="10%"
+                        stopColor="hsl(var(--heroui-primary))"
+                        stopOpacity={0.35}
+                      />
+                      <stop
+                        offset="95%"
+                        stopColor="hsl(var(--heroui-primary))"
+                        stopOpacity={0}
+                      />
+                    </linearGradient>
+                  </defs>
+                  <XAxis
+                    dataKey="label"
+                    tickLine={false}
+                    axisLine={false}
+                    stroke="hsl(var(--heroui-default-400))"
+                  />
+                  <YAxis
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={value =>
+                      currentMetric?.type === "percentage"
+                        ? formatPercent(value as number)
+                        : formatPrimaryValue(value as number, "currency")
+                    }
+                    stroke="hsl(var(--heroui-default-400))"
+                  />
+                  <Tooltip
+                    cursor={{ stroke: "hsl(var(--heroui-primary))", strokeWidth: 1 }}
+                    formatter={(value: number) =>
+                      currentMetric?.type === "percentage"
+                        ? formatPercent(value)
+                        : formatPrimaryValue(value, "currency")
+                    }
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--heroui-background))",
+                      borderRadius: "12px",
+                      border: "none",
+                      padding: "12px",
+                      boxShadow: "0 10px 30px rgba(0,0,0,0.1)",
+                    }}
+                    labelFormatter={(label, payload) =>
+                      payload && payload[0]
+                        ? new Date(payload[0].payload.timestamp * 1000).toLocaleString()
+                        : label
+                    }
+                  />
+                  <Area
+                    dataKey="value"
+                    type="monotone"
+                    stroke="hsl(var(--heroui-primary))"
+                    fill="url(#chartColor)"
+                    strokeWidth={2}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
       </section>
     </Card>
   );

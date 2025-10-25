@@ -1,21 +1,23 @@
-export type SafetyRating = "High" | "Medium" | "Low" | "Unknown";
+import type { BeefySafetyRating } from "@/lib/beefy/types";
+
+export type SafetyRating = BeefySafetyRating;
 
 export type PoolInfo = {
   name: string;
   protocol: string;
   chain: string;
-  logo: string;
+  logo?: string;
 };
 
 export type Users = {
-  id: number;
+  id: string;
   pool: PoolInfo;
-  wallet: number; // Number of holders
-  deposited: number;
-  currentAPY: number;
-  daily: number;
-  tvl: number;
-  safety: SafetyRating;
+  wallet?: number | null;
+  deposited?: number | null;
+  currentAPY?: number | null;
+  daily?: number | null;
+  tvl?: number | null;
+  safety?: SafetyRating;
 };
 
 export type ColumnsKey =
@@ -113,7 +115,7 @@ const generateMockUserData = (count: number): Users[] => {
     const holdersCount = Math.floor(seededRandom(seed + 7) * 10000) + 100; // 100 - 10,000 holders
 
     const user: Users = {
-      id: i,
+      id: `${i}`,
       pool: {
         name: selectedPoolName,
         protocol: selectedProtocol,
@@ -122,7 +124,7 @@ const generateMockUserData = (count: number): Users[] => {
       },
       wallet: holdersCount,
       deposited: Math.round(depositedAmount * 100) / 100,
-      currentAPY: Math.round(apyValue * 100) / 100,
+      currentAPY: Math.round(apyValue * 100) / 100 / 100,
       daily: Math.round(dailyEarnings * 100) / 100,
       tvl: Math.round(tvlAmount * 100) / 100,
       safety: selectedSafety,
